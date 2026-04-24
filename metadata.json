@@ -1,0 +1,6 @@
+{
+  "name": "HealthNexus Management",
+  "description": "A comprehensive patient management system with RBAC, appointments, billing, and pharmacy inventory using Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

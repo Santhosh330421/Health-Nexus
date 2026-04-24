@@ -1,0 +1,116 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function isValidId(id) { 
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); 
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    
+    // Auth Token role lookup (using verified user email to bootstrap admin, then using database roles)
+    function isAppAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    
+    function isStaff() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'staff'];
+    }
+
+    function isDoctor() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'doctor'];
+    }
+    
+    function hasAnyRole() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // Validation Helpers
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'role']) && 
+             data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() <= 256 &&
+             data.name is string && data.name.size() <= 256 &&
+             data.role in ['admin', 'doctor', 'staff'];
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll(['name', 'email', 'phone']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 256 &&
+             data.email is string && data.email.size() <= 256 &&
+             data.phone is string && data.phone.size() <= 50;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll(['patientId', 'doctorId', 'date', 'time', 'status']) &&
+             data.patientId is string && data.patientId.size() > 0 &&
+             data.doctorId is string && data.doctorId.size() > 0 &&
+             data.date is string && data.date.size() <= 20 &&
+             data.time is string && data.time.size() <= 20 &&
+             data.status in ['scheduled', 'completed', 'cancelled', 'no-show'];
+    }
+    
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['patientId', 'amount', 'status', 'date']) &&
+             data.patientId is string && data.patientId.size() > 0 &&
+             data.amount is number &&
+             data.status in ['pending', 'paid', 'cancelled'] &&
+             data.date is string && data.date.size() <= 20;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['name', 'quantity', 'unitPrice']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 256 &&
+             data.quantity is number &&
+             data.unitPrice is number;
+    }
+
+    // Users Collection
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || hasAnyRole());
+      // Bootstrapping: Allow a user to create their own record, OR an admin/staff can create it for seeding.
+      allow create: if (isStaff() && isValidId(userId)) || (isSignedIn() && request.auth.uid == userId && isValidId(userId));
+      allow update: if isStaff() || (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'specialty']));
+      allow delete: if isAppAdmin();
+    }
+
+    // Patients Collection
+    match /patients/{patientId} {
+      allow read: if hasAnyRole();
+      allow create: if isStaff() && isValidPatient(incoming()) && isValidId(patientId);
+      allow update: if isStaff() && isValidId(patientId) && ( incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'dob', 'address', 'medicalHistory', 'updatedAt']) );
+      allow delete: if isAppAdmin() && isValidId(patientId);
+    }
+
+    // Appointments Collection
+    match /appointments/{appointmentId} {
+      allow read: if hasAnyRole();
+      allow create: if isStaff() && isValidAppointment(incoming()) && isValidId(appointmentId);
+      allow update: if (isStaff() || isDoctor()) && isValidId(appointmentId);
+      allow delete: if isAppAdmin() && isValidId(appointmentId);
+    }
+    
+    // Invoices Collection
+    match /invoices/{invoiceId} {
+      allow read: if isStaff();
+      allow create: if isStaff() && isValidInvoice(incoming()) && isValidId(invoiceId);
+      allow update: if isStaff() && isValidId(invoiceId);
+      allow delete: if isAppAdmin() && isValidId(invoiceId);
+    }
+
+    // Inventory Collection
+    match /inventory/{itemId} {
+      allow read: if hasAnyRole();
+      allow create: if isStaff() && isValidInventoryItem(incoming()) && isValidId(itemId);
+      allow update: if isStaff() && isValidId(itemId);
+      allow delete: if isAppAdmin() && isValidId(itemId);
+    }
+  }
+}
